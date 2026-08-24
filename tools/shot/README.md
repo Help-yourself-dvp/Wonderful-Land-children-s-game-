@@ -55,6 +55,10 @@ node shoot.mjs hedge world                # имена хук-сценариев
 - Хеш-сценарии: `#shot-world|hedge|owl|frog|mole|sq|fire|beaver|pause|gate|
   parent|break|choir|choirnight|portal|travel|l2|l2night|walk|walk2|walk3|
   whedge|wfrog` и `#solo-<зверь>`.
+- `#shot-intro` (v0.27.4) — НЕ сцена, а тайминг-хук: ускоряет облёт вступления ×6 и
+  пишет `window.__introDbg = [introIdx, introClock, dt, gameState]` каждый кадр —
+  E2E видит прогресс камеры и факт `finishIntro()`. Песочница декодирует mp3, поэтому
+  аудио-ветку интро (реальные `currentTime`/`duration`) можно проверять здесь.
 
 ## Полный QA-прогон (qa_full.mjs) — перед каждым релизом
 

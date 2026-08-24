@@ -35,6 +35,9 @@
       background: url('./art/splash-meadow.webp') center / cover no-repeat;
       animation: splashZoom 18s ease-in-out infinite alternate;
     }
+    /* v0.27.4: у НОВОГО игрока арт полянки и искорки скрыты до нажатия ▶ —
+       сначала меню «возраст + старт», картинка полянки открывается после. */
+    #splash.no-art .splash-art, #splash.no-art .sparks { display: none; }
     @keyframes splashZoom { from { transform: scale(1); } to { transform: scale(1.09); } }
     .splash-veil {
       position: absolute; inset: 0;
