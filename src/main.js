@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { initAudio, play, playUI, playNote, setNight, toggleMute, isMuted, speak, speakUI, stopVoice, setGamePaused, voicePlaying, voiceBusy } from './audio.js';
+import { initAudio, play, playUI, playNote, setNight, toggleMute, isMuted, speak, speakUI, stopVoice, setGamePaused, voicePlaying, voiceBusy, voiceTime } from './audio.js';
 // @capacitor/app регистрируется НАТИВНО (window.Capacitor.Plugins.App) после `cap sync`;
 // импортировать его в веб-бандл нельзя — он тянет динамический чанк, который ломает
 // file://-превью («Failed to fetch dynamically imported module»).
@@ -4235,7 +4235,7 @@ const MOLE_SVG = '<svg viewBox="0 0 100 100" aria-hidden="true">'
 // поэтому таймеры «открыть игру через N мс» обрывали озвучку. Теперь игра/поле
 // ждут, пока голос договорит (с запасом: если звук выключен или не пошёл — откроется сразу).
 let waitVoiceToken = 0;
-function waitVoiceThen(fn, minMs = 700, maxMs = 16000) {
+function waitVoiceThen(fn, minMs = 700, maxMs = 45000) { // v0.27.4: 16 с резали длинные цепочки — теперь страховка 45 с, а голос ждём по voiceBusy
   // v0.27.2: ждём по ЗАРЕЗЕРВИРОВАННОМУ времени голоса (voiceBusy), а не по флагу
   // проигрывания — иначе игра открывалась, пока mp3 ещё декодировался (Крот/Мышь
   // «молчали», Утка обрывалась на полуслове).
@@ -4268,7 +4268,7 @@ function startMoleDialog() {
   const dx = MOLE_POS.x - hero.position.x, dz = MOLE_POS.z - hero.position.z;
   hero.rotation.y = Math.atan2(dx, dz);
   // v0.26.3: открываем игру только когда Крот договорил (не по секундомеру)
-  waitVoiceThen(() => { if (gameState === 'dialog' && my === dialogToken) openMoleGame(); }, moleSpecialRun ? 1500 : 800, moleSpecialRun ? 16000 : 16000);
+  waitVoiceThen(() => { if (gameState === 'dialog' && my === dialogToken) openMoleGame(); }, moleSpecialRun ? 1500 : 800); // v0.27.4: лимит по умолчанию (45 с)
 }
 function makeMoleHole() {
   const hole = document.createElement('div');
@@ -6677,11 +6677,18 @@ if (muteBtn) {
 const startGateEl = document.getElementById('startGate');
 const savedChar = localStorage.getItem('wm_char');
 const introSeen = localStorage.getItem('wm_intro_seen') === '1';
+const hasChar = !!(savedChar && ['bunny', 'fox', 'bear'].indexOf(savedChar) >= 0);
+// v0.27.4 (фидбек владельца): у НОВОГО игрока меню «возраст + ▶» появляется ДО
+// картинки полянки. Заставка для новичка показывает только логотип и полосу загрузки
+// (арт со зверятами скрыт классом .no-art), и уже через 1.4 с поверх встаёт меню —
+// картинка полянки впервые открывается после нажатия ▶. У возвращающегося игрока
+// порядок прежний: короткая заставка → сразу мир.
+if (!hasChar) splashEl.classList.add('no-art');
 setTimeout(() => {
   splashEl.classList.add('fade-out');
   setTimeout(() => {
     splashEl.style.display = 'none';
-    if (savedChar && ['bunny','fox','bear'].indexOf(savedChar) >= 0) {
+    if (hasChar) {
       startGateEl.style.display = 'none';
       selectEl.style.display = 'none';
       spawnHero(savedChar);
@@ -6702,7 +6709,7 @@ setTimeout(() => {
       startGateEl.style.display = 'flex';
     }
   }, 900);
-}, 2600);
+}, hasChar ? 2600 : 1400);
 document.getElementById('startBtn').addEventListener('click', () => {
   initAudio();
   play('pop');
@@ -7079,8 +7086,7 @@ function spawnHero(type) {
 }
 
 // Вступительный облёт с рассказом
-let introIdx = 0, introT = 0;
-let introVoiceEnded = false;
+let introIdx = 0, introClock = 0;
 const introSteps = [];
 let introStartPos = null, introStartLook = null;
 function startIntro() {
@@ -7093,7 +7099,7 @@ function startIntro() {
     { pos: new THREE.Vector3(OWL_POS.x + 2.2, 4.2, OWL_POS.z + 4.6), look: new THREE.Vector3(OWL_POS.x, 1.3, OWL_POS.z), dur: 4.5 },
     { pos: new THREE.Vector3(10.6, 5, 10.8), look: new THREE.Vector3(11.5, 0.5, 5.2), dur: 4.5 },
   );
-  introIdx = 0; introT = 0;
+  introIdx = 0; introClock = 0;
   hedgeBubble.visible = true;
   treeBubble.visible = true;
   play('pop');
@@ -7118,13 +7124,10 @@ function startIntro() {
   } catch (e) {}
   // Запускаем голос с небольшой задержкой, чтобы метаданные успели подгрузиться.
   setTimeout(() => { if (gameState === 'intro') speak('voice/intro.mp3'); }, 120);
-  // v0.25.1 (живой тест): если голос закончился раньше камеры — камера ускоряется,
-  // а не «долго едет по полянке» после конца рассказа.
-  introVoiceEnded = false;
-  const ivChk = setInterval(() => {
-    if (gameState !== 'intro') { clearInterval(ivChk); return; }
-    if (!voiceBusy()) { introVoiceEnded = true; clearInterval(ivChk); }
-  }, 250);
+  // v0.27.4: НИКАКОЙ «догонялки» ×2.2 — камера в цикле анимации следует за
+  // реальным аудио-временем рассказа (voiceTime), а при выключенном звуке просто
+  // летит с нормальной скоростью по реальным часам. Рассказ больше не обрывается
+  // и не «остаётся позади»: картинка и голос идут одними часами.
   document.getElementById('skipIntro').style.display = 'block';
 }
 function finishIntro(skipped) {
@@ -7187,8 +7190,16 @@ function checkRotate() {
 }
 checkRotate();
 
+// v0.27.4 (КРИТИЧНО): игровое время идёт по РЕАЛЬНЫМ часам, а не «1/60 за кадр».
+// Раньше на экранах 90/120/144 Гц вся игра (камера интро, день/ночь, волки,
+// подсказки, таймер отдыха) шла в 1.5–2.4 раза быстрее — отсюда «камера-вертолёт».
+let lastNow = performance.now();
 function animate() {
   requestAnimationFrame(animate);
+  const nowMs = performance.now();
+  // реальная дельта; кламп 0.1 с — после подвисаний не «перематываем» мир скачком
+  let rdt = Math.min(Math.max((nowMs - lastNow) / 1000, 0), 0.1);
+  lastNow = nowMs;
   // v0.26.2: мир полностью замирает под ВСЕМИ оверлеями (пауза, альбом, карта,
   // стартовая кнопка, родительский уголок, «взрослая дверка», отдых, свёрнутое окно)
   const uiFrozen = document.hidden
@@ -7199,9 +7210,10 @@ function animate() {
     || (gateOv && gateOv.style.display === 'flex')
     || (breakOv && breakOv.style.display === 'flex');
   if (paused || uiFrozen) { renderer.render(scene, camera); return; }
-  // Скрытые целевые сценарии Крота ускорены: программный SwiftShader рисует
-  // заметно реже 60 кадров/с, поэтому без этого E2E-проверка ждала бы минуты.
-  const dt = location.hash.indexOf('#shot-mole') === 0 ? 1 / 10 : 1 / 60;
+  // v0.27.4: dt — реальная дельта времени (см. lastNow выше). Скрытые тест-сценарии
+  // Крота и интро ускорены ×6, чтобы программный SwiftShader не заставлял E2E ждать.
+  const accel = location.hash.indexOf('#shot-mole') === 0 || location.hash.indexOf('#shot-intro') === 0;
+  const dt = accel ? rdt * 6 : rdt;
   elapsed += dt;
 
   // --- ИГРОВОЕ ВРЕМЯ идёт ТОЛЬКО на экране игры: альбом, карта сказки, родительский уголок,
@@ -7905,31 +7917,42 @@ function animate() {
   }
   updateTreeBubble();
 
-  // --- ВСТУПЛЕНИЕ: ключевые кадры камеры ---
+  // --- ВСТУПЛЕНИЕ: камера идёт ОДНИМИ ЧАСАМИ с рассказом (v0.27.4) ---
   if (gameState === 'intro' && introSteps.length) {
-    // v0.25.1: голос закончился → камера догоняет финал в 2.2 раза быстрее
-    introT += dt * (introVoiceEnded ? 2.2 : 1);
+    // Если рассказ звучит — берём его РЕАЛЬНОЕ аудио-время; иначе (звук выключен,
+    // декодер недоступен) летим по обычным часам. Никаких ускорений «догнать».
+    const vp = voiceTime('voice/intro.mp3');
+    if (vp && vp.d > 3 && (vp.playing || vp.t > 0)) {
+      // идём ОДНИМИ часами с рассказом; когда аудио доиграло — долетаем хвост по часам,
+      // иначе currentTime застынет на duration и камера не завершит облёт
+      introClock = Math.max(introClock, vp.t);
+      if (!vp.playing) introClock += dt;
+    } else {
+      introClock += dt; // звук выключен или недоступен — облёт по обычным часам
+    }
+    // префиксные смещения шагов (длительности подогнаны под длину рассказа)
     const i = Math.min(introIdx, introSteps.length - 1);
+    let off = 0;
+    for (let k = 0; k < i; k++) off += introSteps[k].dur;
     const st = introSteps[i];
     const prev = introSteps[Math.max(0, i - 1)];
-    // Камера жёстко идёт от предыдущей точки к текущей по прогрессу озвучки.
     if (!introStartPos || introStartPos !== prev.pos) {
       introStartPos = prev.pos.clone();
       introStartLook = prev.look.clone();
     }
-    const t = Math.min(1, introT / Math.max(0.001, st.dur));
+    const local = introClock - off;
+    const t = Math.min(1, Math.max(0, local / Math.max(0.001, st.dur)));
     const e = t * t * (3 - 2 * t);
     camera.position.lerpVectors(introStartPos, st.pos, e);
     lookTarget.lerpVectors(introStartLook, st.look, e);
-    if (introT >= st.dur) {
-      // фиксируем точку как старт для следующего шага
+    if (local >= st.dur) {
       introStartPos = st.pos.clone();
       introStartLook = st.look.clone();
       introIdx++;
-      introT = 0;
       if (introIdx >= introSteps.length) finishIntro();
     }
   }
+  if (location.hash.indexOf('#shot-intro') === 0) window.__introDbg = [introIdx, +introClock.toFixed(2), +dt.toFixed(3), gameState];
 
   // --- ПОДСКАЗКИ В МИНИ-ИГРЕ (DOM) ---
   if (gameState === 'minigame') {

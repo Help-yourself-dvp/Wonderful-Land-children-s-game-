@@ -178,17 +178,55 @@ let voiceGen = 0;
 // звука. Теперь голос резервирует время по ДЛИТЕЛЬНОСТИ файла (voiceBusyUntil),
 // и игра ждёт ровно столько, сколько длится реплика (+ цепочки after).
 let voiceBusyUntil = 0;
+// v0.27.4: длительность подтягивается и по loadedmetadata, и по durationchange —
+// пока метаданные едут, резерв 3200 мс, затем резерв заменяется точной длиной.
 function markVoice(a) {
   if (!a._metaHooked) {
     a._metaHooked = true;
-    a.addEventListener('loadedmetadata', () => {
+    const upd = () => {
       a._dur = (Number.isFinite(a.duration) && a.duration > 0.3) ? a.duration * 1000 : 0;
       if (a._startAt) voiceBusyUntil = Math.max(voiceBusyUntil, a._startAt + (a._dur || 3200));
-    });
+    };
+    a.addEventListener('loadedmetadata', upd);
+    a.addEventListener('durationchange', upd);
   }
   a._startAt = performance.now();
   const d = a._dur || 3200;
   voiceBusyUntil = Math.max(performance.now(), voiceBusyUntil) + d;
+}
+// v0.27.4 (вместо жёстких 14 000 мс): ждём событие 'ended', а страховочный таймер
+// пересчитывается по РЕАЛЬНОЙ длительности файла (durationchange), +2 с запаса.
+// Так цепочка «приветствие → следующая реплика» больше не ложится на хвост длинных файлов.
+function watchEnd(a, cb, gen) {
+  let fired = false;
+  let wd = 0;
+  const done = () => {
+    if (fired) return;
+    fired = true;
+    clearTimeout(wd);
+    a.removeEventListener('ended', done);
+    a.removeEventListener('durationchange', resched);
+    if (gen === voiceGen) cb();
+  };
+  const resched = () => {
+    if (fired) return;
+    clearTimeout(wd);
+    const remain = (Number.isFinite(a.duration) && a.duration > 0.3) ? (a.duration - a.currentTime) * 1000 : 3200;
+    wd = setTimeout(done, Math.max(500, remain) + 2000);
+  };
+  a.addEventListener('ended', done);
+  a.addEventListener('durationchange', resched);
+  resched();
+}
+// v0.27.4: часы реплики для синхронной камеры вступления (реальное аудио-время)
+export function voiceTime(file) {
+  const a = voiceCache[file];
+  if (!a) return null;
+  return {
+    t: a.currentTime || 0,
+    d: (Number.isFinite(a.duration) && a.duration > 0.3) ? a.duration : 0,
+    playing: !a.paused && !a.ended,
+  };
 }
 export function voiceBusy() { return performance.now() < voiceBusyUntil; }
 export function speak(file, opts = {}) {
@@ -220,17 +258,8 @@ export function speak(file, opts = {}) {
     if (opts.after && lastVoice && !lastVoice.ended) {
       const cur = lastVoice;
       voiceBusyUntil += 3200; // резерв на эту реплику (точная длительность добавится при старте)
-      let fired = false;
-      const done = () => {
-        if (fired) return;
-        fired = true;
-        clearTimeout(wd);
-        cur.removeEventListener('ended', done);
-        if (myGen === voiceGen) playNow(myGen);
-      };
-      // страховка: если событие 'ended' не пришло (сбой декодера) — проигрываем сами
-      const wd = setTimeout(done, 14000);
-      cur.addEventListener('ended', done);
+      // v0.27.4: очередь по 'ended' + страховка по реальной длительности (watchEnd)
+      watchEnd(cur, () => playNow(myGen), myGen);
       return;
     }
     stopVoice();
@@ -243,18 +272,10 @@ function queueAfter(src, file, gen) {
   const b = voiceCache[file] || (voiceCache[file] = new Audio(file));
   b.muted = muted; b.volume = 0.95;
   voiceBusyUntil += 3200; // заранее резервируем время на следующую реплику
-  let fired = false;
-  const onEnd2 = () => {
-    if (fired) return;
-    fired = true;
-    clearTimeout(wd2);
-    src.removeEventListener('ended', onEnd2);
-    if (gen === voiceGen) {
-      try { b.currentTime = 0; b.play().catch(() => {}); lastVoice = b; markVoice(b); } catch (e) {}
-    }
-  };
-  const wd2 = setTimeout(onEnd2, 14000);
-  src.addEventListener('ended', onEnd2);
+  // v0.27.4: как и в speak, ждём 'ended' + страховка по реальной длительности
+  watchEnd(src, () => {
+    try { b.currentTime = 0; b.play().catch(() => {}); lastVoice = b; markVoice(b); } catch (e) {}
+  }, gen);
 }
 // Реплика интерфейса (например, карточка отдыха): звучит и на паузе мира
 export function speakUI(file) {
